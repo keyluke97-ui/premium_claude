@@ -11,6 +11,8 @@ const AVAILABLE_TYPES_KEY = 'camjigi_dashboard_available_types'
 // CHANGED: 복수 프리미엄 신청 recordId 배열 + 예산 라벨 저장 키
 const PREMIUM_RECORD_IDS_KEY = 'camjigi_premium_record_ids'
 const PREMIUM_BUDGETS_KEY = 'camjigi_premium_budgets'
+// CHANGED(2026-11-30): 신청 건 칩에 신청일 표시용
+const PREMIUM_APPLIED_DATES_KEY = 'camjigi_premium_applied_dates'
 
 /** 인증 정보 저장 */
 // CHANGED: availableTypes 배열을 JSON으로 저장
@@ -60,6 +62,7 @@ export function clearAuth() {
   sessionStorage.removeItem(AVAILABLE_TYPES_KEY)
   sessionStorage.removeItem(PREMIUM_RECORD_IDS_KEY)
   sessionStorage.removeItem(PREMIUM_BUDGETS_KEY)
+  sessionStorage.removeItem(PREMIUM_APPLIED_DATES_KEY)
   // 하위 호환: 기존 키도 정리
   sessionStorage.removeItem('camjigi_dashboard_type')
 }
@@ -124,6 +127,9 @@ export async function login(businessNumber, accommodationName, phoneLastFour, em
     if (data.premiumBudgets) {
       sessionStorage.setItem(PREMIUM_BUDGETS_KEY, JSON.stringify(data.premiumBudgets))
     }
+    if (data.premiumAppliedDates) {
+      sessionStorage.setItem(PREMIUM_APPLIED_DATES_KEY, JSON.stringify(data.premiumAppliedDates))
+    }
   }
 
   return data
@@ -158,6 +164,15 @@ export function getPremiumRecordIds() {
 /** 복수 프리미엄 예산 라벨 조회 — { recordId: '50만원', ... } */
 export function getPremiumBudgets() {
   const stored = sessionStorage.getItem(PREMIUM_BUDGETS_KEY)
+  if (stored) {
+    try { return JSON.parse(stored) } catch { return null }
+  }
+  return null
+}
+
+/** CHANGED(2026-11-30): 복수 프리미엄 신청일 조회 — { recordId: 'YYYY-MM-DD', ... } */
+export function getPremiumAppliedDates() {
+  const stored = sessionStorage.getItem(PREMIUM_APPLIED_DATES_KEY)
   if (stored) {
     try { return JSON.parse(stored) } catch { return null }
   }

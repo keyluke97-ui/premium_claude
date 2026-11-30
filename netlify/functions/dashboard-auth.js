@@ -27,6 +27,13 @@ function getTableSettings(type) {
   return { tableId, config: TABLE_CONFIG.premium }
 }
 
+/** CHANGED(2026-11-30): ISO 시각 → KST 날짜 문자열 (YYYY-MM-DD) */
+function toKstDateString(isoString) {
+  const time = Date.parse(isoString)
+  if (Number.isNaN(time)) return ''
+  return new Date(time + 9 * 60 * 60 * 1000).toISOString().slice(0, 10)
+}
+
 export default async (request) => {
   if (request.method === 'OPTIONS') {
     return new Response('', { status: 200, headers: CORS_HEADERS })
@@ -136,6 +143,8 @@ export default async (request) => {
         candidateRecords.push({
           entryType,
           recordId: record.id,
+          // CHANGED(2026-11-30): 최신 신청 건을 기본·맨 앞에 두기 위한 정렬 키
+          createdTime: record.createdTime || '',
           phoneLastFour: storedPhone.slice(-4),
           emailPrefix: storedEmailPrefix,
         })
@@ -165,8 +174,15 @@ export default async (request) => {
     }
 
     // 검증 통과 — 모든 후보 레코드를 타입별로 분류
+    // CHANGED(2026-11-30): 최신 신청 건이 먼저 오도록 정렬. 첫 번째가 대시보드 기본 화면이 되므로
+    //   재신청 캠핑장이 로그인하자마자 지난 회차를 보는 혼란을 막는다.
+    candidateRecords.sort((a, b) => String(b.createdTime).localeCompare(String(a.createdTime)))
     const candidateRecordIds = { premium: [], partner: [] }
+    const premiumAppliedDates = {}
     for (const r of candidateRecords) {
+      if (r.entryType === 'premium' && r.createdTime) {
+        premiumAppliedDates[r.recordId] = toKstDateString(r.createdTime)
+      }
       candidateRecordIds[r.entryType].push(r.recordId)
     }
 
@@ -215,6 +231,8 @@ export default async (request) => {
       // CHANGED: 복수 프리미엄 recordId + 예산 라벨을 프론트에 전달
       premiumRecordIds: candidateRecordIds.premium.length > 1 ? candidateRecordIds.premium : undefined,
       premiumBudgets: premiumBudgets || undefined,
+      // CHANGED(2026-11-30): 신청 건 칩에 신청일 표시용 (YYYY-MM-DD, KST)
+      premiumAppliedDates: candidateRecordIds.premium.length > 1 ? premiumAppliedDates : undefined,
     })
   } catch (error) {
     return jsonResponse({ error: error.message }, 500)

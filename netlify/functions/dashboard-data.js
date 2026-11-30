@@ -1,6 +1,6 @@
 // dashboard-data.js - 대시보드 데이터 조회 (신청 상태 + 크리에이터 배정 현황)
 
-import { verifyToken, extractToken, buildCorsHeaders, sanitizeForFormula } from './jwt-utils.js' // CHANGED: sanitizeForFormula 복구 (크리에이터 목록 구현)
+import { verifyToken, extractToken, buildCorsHeaders } from './jwt-utils.js' // CHANGED(2026-11-30): 숙소명 필터 제거로 sanitizeForFormula 미사용
 // CHANGED: GRADE_INFO, MAX_RECORDS_OFFERS를 공통 상수 파일에서 import (중복 제거)
 import { GRADE_INFO, MAX_RECORDS_OFFERS } from './shared-constants.js'
 
@@ -9,6 +9,9 @@ const CORS_HEADERS = buildCorsHeaders('GET, OPTIONS')
 
 // 유료 오퍼 신청 건 테이블명
 const OFFER_TABLE = '유료 오퍼 신청 건'
+// CHANGED(2026-11-30): 모집 폼 → 오퍼 링크 필드 (fldqOTpuPqziIXz6Y). 회차별 크리에이터 조회에 사용
+const LINKED_OFFER_FIELD = '유료 오퍼 신청 인플루언서'
+const RECORD_ID_PATTERN = /^rec[A-Za-z0-9]{14}$/
 
 function jsonResponse(body, status = 200) {
   return new Response(JSON.stringify(body), { status, headers: CORS_HEADERS })
@@ -97,30 +100,11 @@ export default async (request) => {
     // 캠지기 모집 폼 단건 조회 URL
     const formRecordUrl = `https://api.airtable.com/v0/${BASE_ID}/${encodeURIComponent(FORM_TABLE)}/${recordId}`
 
-    // CHANGED: 크리에이터 목록 구현 — 유료 오퍼 신청 건 조회 URL 구성
-    // 필터: 숙소명 일치 AND 취소된 오퍼 제외
-    const safeName = sanitizeForFormula(accommodationName)
-    // CHANGED: 구분자 래핑으로 부분 매칭 방지 (예: '숲속캠핑'이 '숲속캠핑장'에 오탐되지 않도록)
-    const offerFilter = encodeURIComponent(
-      `AND(FIND('|||${safeName}|||','|||'&ARRAYJOIN({숙소 이름을 적어주세요. (from 숙소 이름 (유료 오퍼ㅏ))},'|||')&'|||'),{예약 취소/변경}!='취소')`
-    )
-    const offerFieldsQuery = [
-      '크리에이터 채널명',
-      '등급화 (from 크리에이터 채널명 (크리에이터 명단)) (from 크리에이터 채널명(프리미엄 협찬 신청))',
-      '채널 URL',
-      '입실일',
-      '입실 사이트',
-    ].map(f => 'fields%5B%5D=' + encodeURIComponent(f)).join('&')
-
-    const offerUrl =
-      `https://api.airtable.com/v0/${BASE_ID}/${encodeURIComponent(OFFER_TABLE)}` +
-      `?filterByFormula=${offerFilter}&${offerFieldsQuery}&maxRecords=${MAX_RECORDS_OFFERS}`
-
-    // 두 테이블 병렬 조회
-    const [formResponse, offerResponse] = await Promise.all([
-      fetch(formRecordUrl, { headers: { Authorization: `Bearer ${API_KEY}` } }),
-      fetch(offerUrl, { headers: { Authorization: `Bearer ${API_KEY}` } }),
-    ])
+    // CHANGED(2026-11-30): 크리에이터 목록을 숙소명 대신 "이 신청 건에 연결된 오퍼"로 조회한다.
+    //   숙소명으로 찾으면 같은 캠핑장이 재신청했을 때 지난 회차 크리에이터까지 섞여 보인다
+    //   (예: 서산노을빛바다 2회차 화면에 1회차 홍뚜부부·캠퍼스타가 함께 표시됨).
+    //   그래서 모집 폼 레코드를 먼저 읽고, 그 레코드의 링크 필드에 담긴 오퍼 레코드 ID만 가져온다.
+    const formResponse = await fetch(formRecordUrl, { headers: { Authorization: `Bearer ${API_KEY}` } })
 
     if (!formResponse.ok) {
       return jsonResponse({ error: '신청 정보를 찾을 수 없습니다.' }, 404)
@@ -228,11 +212,41 @@ export default async (request) => {
     const isFullyRecruited = totalAssigned >= totalRequested && totalRequested > 0
     const canRefund = !isFullyRecruited
 
-    // CHANGED: 크리에이터 목록 구현 — 유료 오퍼 응답 처리 (조회 실패 시 빈 배열로 graceful degradation)
+    // CHANGED(2026-11-30): 이 신청 건에 연결된 오퍼만 조회 (조회 실패 시 빈 배열로 graceful degradation)
+    //   Link 필드는 filterByFormula에서 레코드 ID로 거를 수 없으므로(표시값으로 평가됨),
+    //   모집 폼 쪽 링크 배열에서 ID를 꺼내 RECORD_ID()로 조회한다.
+    const linkedOfferIds = (formFields[LINKED_OFFER_FIELD] || [])
+      .filter((id) => typeof id === 'string' && RECORD_ID_PATTERN.test(id))
+      .slice(0, MAX_RECORDS_OFFERS)
     let creators = []
-    if (offerResponse.ok) {
-      const offerData = await offerResponse.json()
-      creators = (offerData.records || []).map(mapOfferToCreator)
+    if (linkedOfferIds.length > 0) {
+      try {
+        const idClause = linkedOfferIds.map((id) => `RECORD_ID()='${id}'`).join(',')
+        const offerFilter = encodeURIComponent(`AND(OR(${idClause}),{예약 취소/변경}!='취소')`)
+        const offerFieldsQuery = [
+          '크리에이터 채널명',
+          '등급화 (from 크리에이터 채널명 (크리에이터 명단)) (from 크리에이터 채널명(프리미엄 협찬 신청))',
+          '채널 URL',
+          '입실일',
+          '입실 사이트',
+        ].map(f => 'fields%5B%5D=' + encodeURIComponent(f)).join('&')
+        const offerUrl =
+          `https://api.airtable.com/v0/${BASE_ID}/${encodeURIComponent(OFFER_TABLE)}` +
+          `?filterByFormula=${offerFilter}&${offerFieldsQuery}&maxRecords=${MAX_RECORDS_OFFERS}`
+        const offerResponse = await fetch(offerUrl, { headers: { Authorization: `Bearer ${API_KEY}` } })
+        if (offerResponse.ok) {
+          const offerData = await offerResponse.json()
+          // 최근 신청한 크리에이터가 위로 오도록 정렬
+          creators = (offerData.records || [])
+            .slice()
+            .sort((a, b) => String(b.createdTime || '').localeCompare(String(a.createdTime || '')))
+            .map(mapOfferToCreator)
+        } else {
+          console.error(`[dashboard-data] 오퍼 조회 실패: ${offerResponse.status}`)
+        }
+      } catch (offerError) {
+        console.error('[dashboard-data] 오퍼 조회 에러:', offerError.message)
+      }
     }
 
     return jsonResponse({
