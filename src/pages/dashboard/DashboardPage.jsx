@@ -11,6 +11,7 @@ import {
   getAvailableTypes, // CHANGED: getDashboardType 대신 getAvailableTypes 사용
   getPremiumRecordIds,
   getPremiumBudgets,
+  getPremiumAppliedDates,
   isAuthenticated,
   clearAuth,
 } from '../../utils/dashboardApi'
@@ -470,7 +471,7 @@ function PremiumRecordSelector({ recordIds, activeRecordId, budgetLabels, onSele
       <div className="flex gap-2 flex-wrap">
         {recordIds.map((rid, idx) => {
           const isActive = rid === activeRecordId
-          const label = budgetLabels?.[rid] || `${idx + 1}차 신청`
+          const label = budgetLabels?.[rid] || `${recordIds.length - idx}차 신청` // CHANGED(2026-11-30): 최신 순 정렬에 맞춰 역순 번호
           return (
             <button
               key={rid}
@@ -507,11 +508,17 @@ function PremiumDashboardContent({ dashboardData, accommodationName, onModify, o
   const paymentConfirmed = application?.paymentConfirmed === true
 
   // 복수 신청: auth 시점에 가져온 예산 라벨로 구분, 없으면 순번 fallback
+  // CHANGED(2026-11-30): 신청일을 앞에 붙이고 맨 앞(최신) 칩에 「최신」 표시 — 회차 구분이 예산만으론 헷갈림
+  //   premiumRecordIds는 서버가 최신 신청 순으로 정렬해 내려준다. 순번 fallback도 최신이 큰 번호가 되게 역순.
   const storedBudgets = getPremiumBudgets()
+  const storedAppliedDates = getPremiumAppliedDates()
   const budgetLabels = premiumRecordIds
     ? Object.fromEntries(premiumRecordIds.map((rid, idx) => {
       const budget = storedBudgets?.[rid] || (rid === activeRecordId ? application?.selectedBudget : '')
-      return [rid, budget || `${idx + 1}차 신청`]
+      const appliedDate = storedAppliedDates?.[rid] || ''
+      const dateLabel = appliedDate ? `${appliedDate.slice(2).replace(/-/g, '.')} 신청` : ''
+      const base = [dateLabel, budget].filter(Boolean).join(' · ') || `${premiumRecordIds.length - idx}차 신청`
+      return [rid, idx === 0 ? `최신 · ${base}` : base]
     }))
     : null
 
